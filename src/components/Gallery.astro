@@ -2,9 +2,23 @@
 // Photo Gallery Component
 import { getImage } from "astro:assets";
 import type { ImageMetadata } from "astro";
+// Who is in each photo: { "01.jpeg": ["Name", ...] }, made offline from face groups
+// Caleb named himself. Photos not listed have no tags.
+import photoTags from "../data/photo-tags.json";
 
 // Number of photos shown before the "Show all" button
 const INITIAL_COUNT = 12;
+
+const tags = photoTags as Record<string, unknown>;
+function peopleIn(file: string): string[] {
+  const raw = Object.hasOwn(tags, file) ? tags[file] : [];
+  if (!Array.isArray(raw)) return [];
+  const names = raw
+    .filter((n): n is string => typeof n === "string")
+    .map((n) => n.trim())
+    .filter((n) => n.length > 0 && n.length <= 60);
+  return [...new Set(names)];
+}
 
 const modules = import.meta.glob<{ default: ImageMetadata }>(
   "../assets/gallery/*.{jpeg,jpg,png}",
@@ -23,9 +37,15 @@ const photos = await Promise.all(
         full: src.src,
         width: thumb.attributes.width,
         height: thumb.attributes.height,
+        people: peopleIn(path.split("/").pop()!),
       };
     })
 );
+
+// Filter chips: everyone tagged, most photos first, then by name
+const counts = new Map<string, number>();
+photos.forEach((p) => p.people.forEach((n) => counts.set(n, (counts.get(n) ?? 0) + 1)));
+const people = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 ---
 
 <section class="gallery" id="photos">
@@ -34,6 +54,21 @@ const photos = await Promise.all(
     <h2 class="gallery-title">Photos</h2>
   </div>
 
+  {
+    people.length > 0 && (
+      <div class="gallery-filter" role="group" aria-label="Show photos of">
+        <button class="gallery-person" data-person="" aria-pressed="true">
+          Everyone
+        </button>
+        {people.map(([name, count]) => (
+          <button class="gallery-person" data-person={name} aria-pressed="false">
+            {name} <span class="gallery-person-count">{count}</span>
+          </button>
+        ))}
+      </div>
+    )
+  }
+
   <div class="gallery-grid">
     {
       photos.map((photo, i) => (
@@ -41,6 +76,7 @@ const photos = await Promise.all(
           class="gallery-item"
           data-index={i}
           data-full={photo.full}
+          data-people={JSON.stringify(photo.people)}
           hidden={i >= INITIAL_COUNT}
           aria-label={`Open photo ${i + 1} of ${photos.length}`}
         >
@@ -99,6 +135,40 @@ const photos = await Promise.all(
     font-weight: 400;
     margin: 0.5rem 0 0;
     color: #111;
+  }
+
+  .gallery-filter {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.5rem;
+    margin: -0.5rem 0 1.5rem;
+  }
+
+  .gallery-person {
+    border: 1px solid #111;
+    border-radius: 999px;
+    padding: 0.4rem 0.9rem;
+    min-height: 2.25rem;
+    font-family: inherit;
+    font-size: 0.85rem;
+    color: #111;
+    background-color: transparent;
+    cursor: pointer;
+    transition:
+      background-color 0.2s ease,
+      color 0.2s ease;
+  }
+
+  .gallery-person:hover,
+  .gallery-person[aria-pressed="true"] {
+    background-color: #111;
+    color: #fffff8;
+  }
+
+  .gallery-person-count {
+    opacity: 0.6;
+    font-size: 0.75rem;
   }
 
   .gallery-grid {
@@ -267,27 +337,61 @@ const photos = await Promise.all(
   const lightbox = document.querySelector<HTMLDivElement>(".lightbox")!;
   const lightboxImg = lightbox.querySelector<HTMLImageElement>(".lightbox-img")!;
   const lightboxCount = lightbox.querySelector<HTMLDivElement>(".lightbox-count")!;
+  const chips = Array.from(
+    document.querySelectorAll<HTMLButtonElement>(".gallery-person")
+  );
+  // The photos the lightbox steps through: all of them, or one person's
+  let list = items;
   let current = 0;
   let touchStartX: number | null = null;
 
-  moreButton?.addEventListener("click", () => {
+  function peopleOf(item: HTMLButtonElement): string[] {
+    try {
+      const v = JSON.parse(item.dataset.people ?? "[]");
+      return Array.isArray(v) ? v : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function showAll() {
     items.forEach((item) => (item.hidden = false));
-    moreButton.parentElement?.remove();
-  });
+    moreButton?.parentElement?.remove();
+  }
+
+  moreButton?.addEventListener("click", showAll);
+
+  function filter(person: string) {
+    chips.forEach((c) =>
+      c.setAttribute("aria-pressed", String(c.dataset.person === person))
+    );
+    if (!person) {
+      list = items;
+      showAll();
+      return;
+    }
+    list = items.filter((item) => peopleOf(item).includes(person));
+    items.forEach((item) => (item.hidden = !list.includes(item)));
+    moreButton?.parentElement?.remove();
+  }
+
+  chips.forEach((c) =>
+    c.addEventListener("click", () => filter(c.dataset.person ?? ""))
+  );
 
   function show(index: number) {
-    current = (index + items.length) % items.length;
-    lightboxImg.src = items[current].dataset.full!;
-    lightboxCount.textContent = `${current + 1} / ${items.length}`;
+    current = (index + list.length) % list.length;
+    lightboxImg.src = list[current].dataset.full!;
+    lightboxCount.textContent = `${current + 1} / ${list.length}`;
     // Preload neighbours so arrowing through feels instant
     [current - 1, current + 1].forEach((i) => {
-      const item = items[(i + items.length) % items.length];
+      const item = list[(i + list.length) % list.length];
       new Image().src = item.dataset.full!;
     });
   }
 
-  function open(index: number) {
-    show(index);
+  function open(item: HTMLButtonElement) {
+    show(Math.max(0, list.indexOf(item)));
     lightbox.hidden = false;
     document.body.style.overflow = "hidden";
   }
@@ -295,10 +399,10 @@ const photos = await Promise.all(
   function close() {
     lightbox.hidden = true;
     document.body.style.overflow = "";
-    items[current].focus();
+    list[current].focus();
   }
 
-  items.forEach((item, i) => item.addEventListener("click", () => open(i)));
+  items.forEach((item) => item.addEventListener("click", () => open(item)));
   lightbox.querySelector(".lightbox-close")!.addEventListener("click", close);
   lightbox
     .querySelector(".lightbox-prev")!
