@@ -6,8 +6,8 @@ import type { ImageMetadata } from "astro";
 // Names are Caleb's own. Photos not listed have no tags.
 import photoTags from "../data/photo-tags.json";
 
-// Number of photos shown before the "Show all" button
-const INITIAL_COUNT = 12;
+// Photos shown at first and per "Show more" tap (keep in sync with PAGE in the script)
+const PAGE = 48;
 
 const tags = photoTags as Record<string, unknown>;
 function peopleIn(file: string): string[] {
@@ -77,7 +77,7 @@ const people = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCo
           data-index={i}
           data-full={photo.full}
           data-people={JSON.stringify(photo.people)}
-          hidden={i >= INITIAL_COUNT}
+          hidden={i >= PAGE}
           aria-label={`Open photo ${i + 1} of ${photos.length}`}
         >
           <img
@@ -93,13 +93,11 @@ const people = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCo
     }
   </div>
 
-  {
-    photos.length > INITIAL_COUNT && (
-      <div class="gallery-more-row">
-        <button class="gallery-more">Show all {photos.length} photos</button>
-      </div>
-    )
-  }
+  <div class="gallery-more-row" hidden={photos.length <= PAGE}>
+    <button class="gallery-more">
+      Show more <span class="gallery-more-left">({photos.length - PAGE} more)</span>
+    </button>
+  </div>
 </section>
 
 <div class="lightbox" hidden role="dialog" aria-modal="true" aria-label="Photo viewer">
@@ -205,6 +203,14 @@ const people = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCo
   .gallery-more-row {
     text-align: center;
     margin-top: 1.5rem;
+  }
+
+  .gallery-more-row[hidden] {
+    display: none;
+  }
+
+  .gallery-more-left {
+    opacity: 0.6;
   }
 
   .gallery-more {
@@ -333,7 +339,10 @@ const people = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCo
   const items = Array.from(
     document.querySelectorAll<HTMLButtonElement>(".gallery-item")
   );
-  const moreButton = document.querySelector<HTMLButtonElement>(".gallery-more");
+  const PAGE = 48;
+  const moreButton = document.querySelector<HTMLButtonElement>(".gallery-more")!;
+  const moreRow = moreButton.parentElement!;
+  const moreLeft = moreButton.querySelector<HTMLSpanElement>(".gallery-more-left")!;
   const lightbox = document.querySelector<HTMLDivElement>(".lightbox")!;
   const lightboxImg = lightbox.querySelector<HTMLImageElement>(".lightbox-img")!;
   const lightboxCount = lightbox.querySelector<HTMLDivElement>(".lightbox-count")!;
@@ -342,6 +351,8 @@ const people = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCo
   );
   // The photos the lightbox steps through: all of them, or one person's
   let list = items;
+  // How many of `list` are on the page; hidden photos' lazy images never load
+  let shown = PAGE;
   let current = 0;
   let touchStartX: number | null = null;
 
@@ -354,25 +365,26 @@ const people = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCo
     }
   }
 
-  function showAll() {
-    items.forEach((item) => (item.hidden = false));
-    moreButton?.parentElement?.remove();
+  function render() {
+    const visible = new Set(list.slice(0, shown));
+    items.forEach((item) => (item.hidden = !visible.has(item)));
+    const left = list.length - visible.size;
+    moreRow.hidden = left <= 0;
+    moreLeft.textContent = `(${left} more)`;
   }
 
-  moreButton?.addEventListener("click", showAll);
+  moreButton.addEventListener("click", () => {
+    shown += PAGE;
+    render();
+  });
 
   function filter(person: string) {
     chips.forEach((c) =>
       c.setAttribute("aria-pressed", String(c.dataset.person === person))
     );
-    if (!person) {
-      list = items;
-      showAll();
-      return;
-    }
-    list = items.filter((item) => peopleOf(item).includes(person));
-    items.forEach((item) => (item.hidden = !list.includes(item)));
-    moreButton?.parentElement?.remove();
+    list = person ? items.filter((item) => peopleOf(item).includes(person)) : items;
+    shown = PAGE;
+    render();
   }
 
   chips.forEach((c) =>
@@ -399,6 +411,11 @@ const people = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCo
   function close() {
     lightbox.hidden = true;
     document.body.style.overflow = "";
+    // Arrowing past the last shown photo pages in up to it, so focus lands on it
+    if (current >= shown) {
+      shown = Math.ceil((current + 1) / PAGE) * PAGE;
+      render();
+    }
     list[current].focus();
   }
 
